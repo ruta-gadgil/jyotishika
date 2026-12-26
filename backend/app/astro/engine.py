@@ -2,7 +2,7 @@ import swisseph as swe
 from datetime import datetime
 import logging
 from typing import Optional
-from .constants import PLANETS, AYANAMSHA, HOUSE_CODES, SEFLAGS
+from .constants import PLANETS, AYANAMSHA, HOUSE_CODES, SEFLAGS, FULL_CIRCLE_DEG
 from .utils import norm360, sign_index, house_from_sign
 
 # Module-level logger
@@ -263,7 +263,7 @@ def compute_sripati_cusps(asc: float, ic: float, dsc: float, mc: float):
         if end_madhya >= start_madhya:
             arc = end_madhya - start_madhya
         else:
-            arc = (360 - start_madhya) + end_madhya
+            arc = (FULL_CIRCLE_DEG - start_madhya) + end_madhya
         
         # Trisect the quadrant - each house gets 1/3 of the arc
         house_span = arc / 3.0
@@ -293,7 +293,7 @@ def compute_sripati_cusps(asc: float, ic: float, dsc: float, mc: float):
             arc = madhya_next - madhya_current
             sandhi = norm360(madhya_current + arc / 2.0)
         else:
-            arc = (360 - madhya_current) + madhya_next
+            arc = (FULL_CIRCLE_DEG - madhya_current) + madhya_next
             sandhi = norm360(madhya_current + arc / 2.0)
         
         sandhis.append(sandhi)

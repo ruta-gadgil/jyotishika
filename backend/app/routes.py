@@ -1,12 +1,11 @@
 from flask import Blueprint, request, jsonify, current_app
-from .schemas import ChartRequest, DashaRequest, ProfileUpdateRequest, AnalysisNoteCreate, AnalysisNoteUpdate
+from .schemas import ChartRequest, ProfileUpdateRequest, AnalysisNoteCreate, AnalysisNoteUpdate
 from .auth import get_current_user
 from .logging_utils import sanitize_dict
 from .profile_filters import parse_profile_filters
 from .query_params import parse_int_param
-from .astro.engine import init_ephemeris, julian_day_utc, compute_planets
-from .astro.utils import to_utc
 from .astro.dasha import calculate_vimshottari_timeline
+from .chart_calc import compute_moon_sidereal_longitude
 from datetime import datetime, timezone
 
 bp = Blueprint("api", __name__)
@@ -211,7 +210,7 @@ def get_transit_by_profile(profile_id):
 
     try:
         from .db import get_user_profile
-        from .chart_calc import calculate_transit_for_profile
+        from .chart_calc import calculate_transit_for_profile, birth_place_for_profile
 
         at_date = request.args.get("atDate")
         requested_datetime = None
@@ -234,13 +233,7 @@ def get_transit_by_profile(profile_id):
         transit_datetime_utc = None
         if requested_datetime:
             if requested_datetime.tzinfo is None:
-                transit_datetime_utc = to_utc(
-                    at_date,
-                    profile.tz,
-                    profile.utc_offset_minutes,
-                    profile.latitude,
-                    profile.longitude,
-                )
+                transit_datetime_utc = birth_place_for_profile(profile).local_to_utc(at_date)
             else:
                 transit_datetime_utc = requested_datetime.astimezone(timezone.utc)
 
@@ -267,92 +260,68 @@ def get_transit_by_profile(profile_id):
         }), 500
 
 
-@bp.route("/dasha", methods=["POST"])
-def dasha():
+@bp.route("/dasha/<profile_id>", methods=["GET"])
+def dasha(profile_id):
+    """
+    Get the Vimshottari dasha timeline for a profile.
+
+    Birth time, timezone, coordinates and ayanamsha all come from the stored
+    profile, so the result always matches the chart for that profile.
+
+    Returns the Mahadasha (level 1) timeline for 120 years from birth. Deeper levels
+    are derived by clients from each Mahadasha's fullStart / fullEnd. Takes no query params.
+
+    SECURITY:
+    - Requires authentication
+    - Verifies profile ownership (user can only read their own profiles)
+    - Returns 403 if user doesn't own profile, 404 if it doesn't exist
+
+    PERFORMANCE: not cached. Cost is one Swiss Ephemeris position computation
+    (all bodies at a single instant, ~1 ms) plus about ten timeline nodes, so
+    caching isn't worth the staleness risk.
+    """
     # AUTHENTICATION REQUIRED - Validate session and authorization
     session_data = get_current_user()
     if isinstance(session_data, tuple):  # Error response (401)
         return session_data
-    
-    # Log request information
-    current_app.logger.info(f"🔵 Dasha API Request received - Method: {request.method}, Path: {request.path}")
-    # Don't log full headers (contains auth cookies) or full request data (may contain PII)
-    current_app.logger.debug(f"📦 Request Content-Type: {request.content_type}, Length: {request.content_length or 0} bytes")
-    
-    try:
-        payload = DashaRequest.model_validate_json(request.data)
-        # Log validated payload (sanitized)
-        sanitized_payload = sanitize_dict(payload.model_dump())
-        current_app.logger.info(f"✅ Validated dasha request")
-        current_app.logger.debug(f"Dasha request params: {sanitized_payload}")
-    except Exception as e:
-        # Log validation error
-        current_app.logger.warning(f"❌ Dasha request validation error: {str(e)}")
-        return jsonify({
-            "error": {
-                "code": "VALIDATION_ERROR",
-                "message": str(e),
-                "details": {"field": "request", "value": "invalid"}
-            }
-        }), 400
+
+    from flask import g
+    user = g.current_user
+
+    current_app.logger.info(f"🔵 GET /dasha/{profile_id} - User ID: {user.id}")
 
     try:
-        # Convert datetime string to datetime object
-        birth_dt = datetime.fromisoformat(payload.datetime.replace('Z', '+00:00'))
-        
-        # Convert optional date strings to datetime objects
-        from_date = None
-        to_date = None
-        at_date = None
-        
-        if payload.fromDate:
-            from_date = datetime.fromisoformat(payload.fromDate.replace('Z', '+00:00'))
-        if payload.toDate:
-            to_date = datetime.fromisoformat(payload.toDate.replace('Z', '+00:00'))
-        if payload.atDate:
-            at_date = datetime.fromisoformat(payload.atDate.replace('Z', '+00:00'))
-        
-        # Calculate birth chart to get Moon's sidereal longitude
-        dt_utc = to_utc(payload.datetime, None, None, payload.latitude, payload.longitude)
-        jd_ut = julian_day_utc(dt_utc)
-        
-        # Initialize ephemeris with ayanamsha from request or default
-        effective_ayanamsha = payload.ayanamsha or current_app.config["AYANAMSHA"]
-        init_ephemeris(current_app.config["EPHE_PATH"], effective_ayanamsha)
-        
-        # Get Moon's sidereal longitude
-        planets = compute_planets(jd_ut, "MEAN")  # Use MEAN nodes for dasha calculation
-        moon_longitude_sidereal = None
-        
-        for planet in planets:
-            if planet["planet"] == "Moon":
-                moon_longitude_sidereal = planet["longitude"]
-                break
-        
-        if moon_longitude_sidereal is None:
-            raise ValueError("Could not calculate Moon's position")
-        
-        # Calculate Vimshottari timeline
+        from .db import get_user_profile
+        from .chart_calc import birth_place_for_profile
+
+        profile, error_response = get_user_profile(profile_id, user.id)
+        if error_response:
+            return error_response
+
+        # profile.datetime is local wall-clock time; resolve it exactly like the chart does
+        birth_place = birth_place_for_profile(profile)
+        dt_utc = birth_place.local_to_utc(profile.datetime)
+        _, local_offset_minutes, local_tz_name = birth_place.utc_to_local(dt_utc)
+
+        # Recomputed (not read from the cached chart) to keep full precision:
+        # the stored chart rounds longitudes to 2 decimals, which would shift period starts by days.
+        moon_longitude_sidereal = compute_moon_sidereal_longitude(dt_utc, profile.ayanamsha)
+
         timeline, metadata = calculate_vimshottari_timeline(
-            birth_utc=birth_dt,
+            birth_utc=dt_utc,
             moon_longitude_sidereal=moon_longitude_sidereal,
-            depth=payload.depth,
-            from_date=from_date,
-            to_date=to_date,
-            at_date=at_date
         )
-        
-        result = {
-            "timeline": timeline,
-            "metadata": metadata
-        }
-        
-        # Log successful response
-        current_app.logger.info(f"🎉 Dasha calculation successful")
-        return jsonify(result), 200
-        
+
+        metadata["birthUTC"] = (
+            dt_utc.astimezone(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
+        )
+        metadata["timezone"] = local_tz_name
+        metadata["utcOffsetMinutes"] = local_offset_minutes
+
+        current_app.logger.info(f"🎉 Dasha calculation successful for profile: {profile.id}")
+        return jsonify({"timeline": timeline, "metadata": metadata}), 200
+
     except Exception as e:
-        # Log error for debugging
         current_app.logger.error(f"💥 Dasha calculation error: {str(e)}", exc_info=True)
         return jsonify({
             "error": {

@@ -100,26 +100,15 @@ Example response (truncated):
 }
 ```
 
-#### POST /dasha
+#### GET /dasha/:profileId
 
-Calculate Vimshottari dasha periods:
+Calculate Vimshottari Mahadasha periods for a saved profile (requires authentication; you can only read your own profiles). Birth time, timezone, coordinates and ayanamsha come from the profile, so the result always matches its chart. The route takes no query parameters.
 
 ```bash
-curl -X POST http://localhost:8080/dasha \
-  -H "Content-Type: application/json" \
-  -d '{
-    "datetime": "1991-03-25T09:46:00",
-    "latitude": 18.5204,
-    "longitude": 73.8567,
-    "ayanamsha": "LAHIRI",
-    "depth": 3,
-    "fromDate": "1991-03-25T00:00:00Z",
-    "toDate": "2025-12-31T23:59:59Z",
-    "atDate": "2024-01-15T12:00:00Z"
-  }'
+curl http://localhost:8080/dasha/<profile_id>
 ```
 
-**Note**: `fromDate`, `toDate`, and `atDate` are optional parameters. If `toDate` is not provided, it defaults to 120 years from birth for complete Vimshottari cycle prediction.
+**Note**: The timeline covers 120 years from birth. Each node includes `fullStart`/`fullEnd` (its unclipped span); deeper levels (Antar, Pratyantar, Sookshma, Prana) are a proportional split of that span (`years / 120`, starting with the parent's lord) and are derived by clients. `metadata` includes `birthUTC`, `timezone` and `utcOffsetMinutes`.
 
 Example response (truncated):
 
@@ -129,30 +118,21 @@ Example response (truncated):
     {
       "lord": "Moon",
       "level": 1,
-      "start": "1991-03-25T09:46:00Z",
-      "end": "2001-03-25T09:46:00Z",
+      "start": "1991-03-25T04:16:00Z",
+      "end": "2001-03-25T04:16:00Z",
       "durationDays": 3652.5,
       "yearsShare": 10,
-      "active": false,
-      "antardasha": [
-        {
-          "lord": "Moon",
-          "level": 2,
-          "start": "1991-03-25T09:46:00Z",
-          "end": "1992-01-25T09:46:00Z",
-          "durationDays": 304.375,
-          "yearsShare": 10,
-          "active": false,
-          "pratyantardasha": [...]
-        }
-      ]
+      "fullStart": "1990-11-01T04:16:00Z",
+      "fullEnd": "2001-03-25T04:16:00Z"
     }
   ],
   "metadata": {
     "system": "vimshottari",
-    "depth": 3,
-    "fromDate": "1991-03-25T00:00:00Z",
-    "toDate": "2025-12-31T23:59:59Z"
+    "fromDate": "1991-03-25T04:16:00Z",
+    "toDate": "2111-03-25T04:16:00Z",
+    "birthUTC": "1991-03-25T04:16:00Z",
+    "timezone": "Asia/Kolkata",
+    "utcOffsetMinutes": 330
   }
 }
 ```

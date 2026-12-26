@@ -76,7 +76,8 @@ AIR_SIGNS = {2, 6, 10}    # Gemini, Libra, Aquarius
 WATER_SIGNS = {3, 7, 11}  # Cancer, Scorpio, Pisces
 
 # Geometric spans in degrees
-NAKSHATRA_SPAN_DEG = 360.0 / 27.0
+FULL_CIRCLE_DEG = 360.0
+NAKSHATRA_SPAN_DEG = FULL_CIRCLE_DEG / 27.0
 CHARAN_SPAN_DEG = NAKSHATRA_SPAN_DEG / 4.0  # 3°20'
 
 # Panchang constants (English canonical names — frontend translates)
@@ -137,4 +138,4 @@ VAARA_BY_PYTHON_WEEKDAY = {
 
 SYNODIC_MONTH_DAYS = 29.53059
 YOGAS_PER_CYCLE = 27
-YOGA_SPAN_DEG = 360.0 / YOGAS_PER_CYCLE
+YOGA_SPAN_DEG = FULL_CIRCLE_DEG / YOGAS_PER_CYCLE

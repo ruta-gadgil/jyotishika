@@ -2,6 +2,8 @@
 
 from typing import Optional, Tuple
 
+from .constants import FULL_CIRCLE_DEG
+
 # Grahas that are never combust in Vedic astrology.
 # Moon: new moon proximity is a lunar phase, not combustion (astangata).
 # Rahu/Ketu: shadow nodes, not grahas subject to combustion.
@@ -26,7 +28,7 @@ COMBUSTION_THRESHOLDS = {
 def sun_angular_distance(lon1: float, lon2: float) -> float:
     """Shortest angular separation between two ecliptic longitudes (degrees)."""
     diff = abs(lon1 - lon2)
-    return round(min(diff, 360.0 - diff), 4)
+    return round(min(diff, FULL_CIRCLE_DEG - diff), 4)
 
 
 def compute_combustion(

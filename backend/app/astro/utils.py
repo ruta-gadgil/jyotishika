@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Optional, Tuple, Dict
@@ -9,6 +10,7 @@ from .constants import (
     NAKSHATRA_NAMES,
     NAKSHATRA_SPAN_DEG,
     CHARAN_SPAN_DEG,
+    FULL_CIRCLE_DEG,
 )
 
 # Initialize timezone finder (expensive operation, so do it once)
@@ -125,9 +127,32 @@ def to_local(dt_utc: datetime, tz: Optional[str], offset_minutes: Optional[int],
 
     return dt_utc.replace(tzinfo=None), 0, None
 
+@dataclass(frozen=True)
+class BirthPlace:
+    """
+    Where a birth (or other local-time event) happened.
+
+    Single entry point for local <-> UTC conversion so every feature (chart,
+    transit, dasha, ...) resolves time identically: explicit tz name, then
+    explicit UTC offset, then timezone detected from the coordinates.
+    """
+    latitude: float
+    longitude: float
+    tz: Optional[str] = None
+    utc_offset_minutes: Optional[int] = None
+
+    def local_to_utc(self, dt_iso: str) -> datetime:
+        """Interpret a naive local ISO datetime in this place and return it in UTC."""
+        return to_utc(dt_iso, self.tz, self.utc_offset_minutes, self.latitude, self.longitude)
+
+    def utc_to_local(self, dt_utc: datetime) -> Tuple[datetime, int, Optional[str]]:
+        """Return (naive_local_datetime, utc_offset_minutes, tz_name_or_None) for a UTC instant."""
+        return to_local(dt_utc, self.tz, self.utc_offset_minutes, self.latitude, self.longitude)
+
+
 def norm360(x: float) -> float:
     """Normalize longitude to [0, 360) range"""
-    return x % 360.0
+    return x % FULL_CIRCLE_DEG
 
 def sign_index(longitude: float) -> int:
     """Get zodiac sign index (0-11) from longitude"""
@@ -213,7 +238,7 @@ def get_nakshatra_and_charan(longitude_sidereal: float) -> Tuple[str, int, int]:
     longitude_sidereal: degrees in [0, 360)
     """
     # Normalize explicitly to avoid negatives
-    lon = longitude_sidereal % 360.0
+    lon = norm360(longitude_sidereal)
     nak_index_0 = int(lon // NAKSHATRA_SPAN_DEG)  # 0..26
     within_nak = lon - nak_index_0 * NAKSHATRA_SPAN_DEG
     charan_1to4 = int(within_nak // CHARAN_SPAN_DEG) + 1  # 1..4

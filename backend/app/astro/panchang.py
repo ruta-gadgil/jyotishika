@@ -13,6 +13,7 @@ import pytz
 import swisseph as swe
 
 from .constants import (
+    FULL_CIRCLE_DEG,
     SEFLAGS,
     SYNODIC_MONTH_DAYS,
     TITHI_NAMES,
@@ -46,7 +47,7 @@ def find_new_moon_jd(jd_approx: float) -> float:
         moon_speed = swe.calc_ut(jd, swe.MOON, SEFLAGS)[0][3]
         sun_speed = swe.calc_ut(jd, swe.SUN, SEFLAGS)[0][3]
         elong_dot = moon_speed - sun_speed
-        elong_adj = elong - 360.0 if elong > 180.0 else elong
+        elong_adj = elong - FULL_CIRCLE_DEG if elong > 180.0 else elong
         if abs(elong_adj) < 1e-10 or abs(elong_dot) < 1e-10:
             break
         dt = -elong_adj / elong_dot
@@ -155,7 +156,7 @@ def compute_lunar_month(
     elongation: float,
     paksha: str,
 ) -> Dict[str, Any]:
-    days_since_nm = elongation * (SYNODIC_MONTH_DAYS / 360.0)
+    days_since_nm = elongation * (SYNODIC_MONTH_DAYS / FULL_CIRCLE_DEG)
     jd_nm_approx = jd_ut - days_since_nm
     jd_this_nm = find_new_moon_jd(jd_nm_approx)
     jd_prev_nm = find_new_moon_jd(jd_this_nm - SYNODIC_MONTH_DAYS)

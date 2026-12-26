@@ -1,254 +1,195 @@
 import pytest
-from app import create_app
-from app.schemas import DashaRequest
-from app.astro.engine import init_ephemeris, julian_day_utc, compute_planets
-from app.astro.utils import to_utc
 from datetime import datetime
 
-@pytest.fixture
-def app():
-    """Create test app instance"""
-    app = create_app()
-    app.config['TESTING'] = True
-    app.config['EPHE_PATH'] = './ephe'  # Test ephemeris path
-    return app
+from conftest import TestProfile as ProfileStub  # alias: pytest would collect a Test* name
+from app.astro.dasha import DASHA_YEARS, DAYS_PER_YEAR
 
-@pytest.fixture
-def client(app):
-    """Create test client"""
-    return app.test_client()
+PUNE = {"latitude": 18.5204, "longitude": 73.8567}
 
-def test_dasha_endpoint_basic(authed_client):
-    """Test basic dasha calculation"""
-    data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "depth": 2
-    }
-    
-    response = authed_client.post('/dasha', json=data)
+
+def make_profile(monkeypatch, datetime_str="1991-03-25T09:46:00", tz=None, utc_offset_minutes=None,
+                 ayanamsha="LAHIRI", **place):
+    """Create a test profile and make the endpoint's ownership lookup return it."""
+    import app.db
+
+    profile = ProfileStub(
+        {
+            "datetime": datetime_str,
+            "tz": tz,
+            "utc_offset_minutes": utc_offset_minutes,
+            **(place or PUNE),
+        },
+        {"house_system": "WHOLE_SIGN", "ayanamsha": ayanamsha, "node_type": "MEAN"},
+    )
+    monkeypatch.setattr(app.db, "get_user_profile", lambda profile_id, user_id: (profile, None))
+    return profile
+
+
+def get_dasha(client, profile):
+    return client.get(f"/dasha/{profile.id}")
+
+
+def parse(s):
+    return datetime.fromisoformat(s.replace('Z', '+00:00'))
+
+
+def test_dasha_returns_mahadasha_timeline_covering_120_years(authed_client, monkeypatch):
+    profile = make_profile(monkeypatch)
+    response = get_dasha(authed_client, profile)
     assert response.status_code == 200
-    
+
     result = response.json
-    assert 'timeline' in result
-    assert 'metadata' in result
     assert result['metadata']['system'] == 'vimshottari'
-    assert result['metadata']['depth'] == 2
-    assert len(result['timeline']) > 0
-    
-    # Verify timeline structure
-    first_period = result['timeline'][0]
-    assert 'lord' in first_period
-    assert 'level' in first_period
-    assert 'start' in first_period
-    assert 'end' in first_period
-    assert first_period['level'] == 1  # Mahadasha
-    assert 'antardasha' in first_period  # Should have sub-periods at depth 2
+    timeline = result['timeline']
+    assert all(p['level'] == 1 for p in timeline)
+    # Only Mahadashas are returned; deeper levels are derived by clients
+    assert all('antardasha' not in p and 'active' not in p for p in timeline)
 
-def test_dasha_endpoint_with_ayanamsha(authed_client):
-    """Test that dasha endpoint accepts and uses ayanamsha parameter"""
-    data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "ayanamsha": "LAHIRI",
-        "depth": 1
-    }
-    
-    response = authed_client.post('/dasha', json=data)
+    # Contiguous, starts at birth, ends at birth + 120 years
+    assert timeline[0]['start'] == result['metadata']['birthUTC']
+    for prev, nxt in zip(timeline, timeline[1:]):
+        assert prev['end'] == nxt['start']
+    span_days = (parse(timeline[-1]['end']) - parse(timeline[0]['start'])).total_seconds() / 86400.0
+    assert span_days == pytest.approx(120 * DAYS_PER_YEAR, abs=1e-3)
+    assert timeline[-1]['end'] == result['metadata']['toDate']
+
+
+def test_dasha_ignores_unsupported_query_params(authed_client, monkeypatch):
+    """The route takes no params; legacy ones (depth, date windows) have no effect"""
+    profile = make_profile(monkeypatch)
+    baseline = get_dasha(authed_client, profile).json
+    response = authed_client.get(f"/dasha/{profile.id}", query_string={"depth": 5, "fromDate": "2000-01-01T00:00:00Z"})
     assert response.status_code == 200
-    
-    result = response.json
-    assert 'timeline' in result
-    assert len(result['timeline']) > 0
+    assert response.json == baseline
 
-def test_dasha_ayanamsha_affects_moon_position(authed_client):
-    """Test that different ayanamsha values produce different Moon positions and dasha results"""
-    base_data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "depth": 1
-    }
-    
-    # Get Moon position with LAHIRI ayanamsha
-    data_lahiri = {**base_data, "ayanamsha": "LAHIRI"}
-    response_lahiri = authed_client.post('/dasha', json=data_lahiri)
-    assert response_lahiri.status_code == 200
-    
-    # Get Moon position with RAMAN ayanamsha
-    data_raman = {**base_data, "ayanamsha": "RAMAN"}
-    response_raman = authed_client.post('/dasha', json=data_raman)
-    assert response_raman.status_code == 200
-    
-    # Get Moon position with KRISHNAMURTI ayanamsha
-    data_kp = {**base_data, "ayanamsha": "KRISHNAMURTI"}
-    response_kp = authed_client.post('/dasha', json=data_kp)
-    assert response_kp.status_code == 200
-    
-    # Calculate Moon positions directly to verify they differ
-    dt_utc = to_utc("1991-03-25T09:46:00", None, None, 18.5204, 73.8567)
-    jd_ut = julian_day_utc(dt_utc)
-    
-    # Moon with LAHIRI
-    init_ephemeris('./ephe', "LAHIRI")
-    planets_lahiri = compute_planets(jd_ut, "MEAN")
-    moon_lahiri = next(p["longitude"] for p in planets_lahiri if p["planet"] == "Moon")
-    
-    # Moon with RAMAN
-    init_ephemeris('./ephe', "RAMAN")
-    planets_raman = compute_planets(jd_ut, "MEAN")
-    moon_raman = next(p["longitude"] for p in planets_raman if p["planet"] == "Moon")
-    
-    # Moon with KRISHNAMURTI
-    init_ephemeris('./ephe', "KRISHNAMURTI")
-    planets_kp = compute_planets(jd_ut, "MEAN")
-    moon_kp = next(p["longitude"] for p in planets_kp if p["planet"] == "Moon")
-    
-    # Verify Moon positions are different (different ayanamsha = different sidereal longitudes)
-    assert abs(moon_lahiri - moon_raman) > 0.1, "LAHIRI and RAMAN should produce different Moon positions"
-    assert abs(moon_lahiri - moon_kp) > 0.01, "LAHIRI and KRISHNAMURTI should produce different Moon positions"
-    assert abs(moon_raman - moon_kp) > 0.1, "RAMAN and KRISHNAMURTI should produce different Moon positions"
-    
-    # Verify dasha timelines are different (different Moon positions = different starting lords)
-    timeline_lahiri = response_lahiri.json['timeline']
-    timeline_raman = response_raman.json['timeline']
-    timeline_kp = response_kp.json['timeline']
-    
-    # The first period's lord should potentially differ if Moon crosses nakshatra boundaries
-    # At minimum, verify the timelines are calculated (they may or may not differ depending on Moon position)
-    assert len(timeline_lahiri) > 0
-    assert len(timeline_raman) > 0
-    assert len(timeline_kp) > 0
 
-def test_dasha_default_ayanamsha(authed_client):
-    """Test that default ayanamsha is used when none is provided"""
-    data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "depth": 1
-    }
-    
-    response = authed_client.post('/dasha', json=data)
-    assert response.status_code == 200
-    
-    result = response.json
-    assert 'timeline' in result
-    assert len(result['timeline']) > 0
+def test_dasha_uses_profile_ayanamsha(authed_client, monkeypatch):
+    """The profile's ayanamsha drives the Moon position and therefore the timeline"""
+    from app.astro.engine import init_ephemeris, julian_day_utc, compute_planets
+    from app.astro.utils import to_utc
 
-def test_dasha_validation_errors(authed_client):
-    """Test various validation errors for dasha endpoint"""
-    # Invalid ayanamsha
-    data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "ayanamsha": "INVALID"
-    }
-    response = authed_client.post('/dasha', json=data)
-    assert response.status_code == 400
-    assert 'VALIDATION_ERROR' in response.json['error']['code']
-    
-    # Invalid depth
-    data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "depth": 5  # Invalid, must be 1-3
-    }
-    response = authed_client.post('/dasha', json=data)
-    assert response.status_code == 400
-    
-    # Invalid latitude
-    data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 100.0,  # Invalid
-        "longitude": 73.8567
-    }
-    response = authed_client.post('/dasha', json=data)
-    assert response.status_code == 400
+    moons = {}
+    results = {}
+    for ayanamsha in ("LAHIRI", "RAMAN", "KRISHNAMURTI"):
+        profile = make_profile(monkeypatch, ayanamsha=ayanamsha)
+        response = get_dasha(authed_client, profile)
+        assert response.status_code == 200
+        results[ayanamsha] = response.json['timeline']
 
-def test_dasha_with_date_range(authed_client):
-    """Test dasha calculation with fromDate and toDate parameters"""
-    data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "ayanamsha": "LAHIRI",
-        "depth": 2,
-        "fromDate": "2000-01-01T00:00:00Z",
-        "toDate": "2010-01-01T00:00:00Z"
-    }
-    
-    response = authed_client.post('/dasha', json=data)
-    assert response.status_code == 200
-    
-    result = response.json
-    assert 'timeline' in result
-    assert 'metadata' in result
-    assert result['metadata']['fromDate'] == '2000-01-01T00:00:00Z'
-    assert result['metadata']['toDate'] == '2010-01-01T00:00:00Z'
-    
-    # Verify timeline periods are within the date range
-    for period in result['timeline']:
-        period_start = datetime.fromisoformat(period['start'].replace('Z', '+00:00'))
-        period_end = datetime.fromisoformat(period['end'].replace('Z', '+00:00'))
-        range_start = datetime.fromisoformat('2000-01-01T00:00:00+00:00')
-        range_end = datetime.fromisoformat('2010-01-01T00:00:00+00:00')
-        
-        # Period should overlap with the range
-        assert not (period_end <= range_start or period_start >= range_end)
+        dt_utc = to_utc(profile.datetime, None, None, **{"latitude": PUNE["latitude"], "longitude": PUNE["longitude"]})
+        init_ephemeris('./ephe', ayanamsha)
+        planets = compute_planets(julian_day_utc(dt_utc), "MEAN")
+        moons[ayanamsha] = next(p["longitude"] for p in planets if p["planet"] == "Moon")
 
-def test_dasha_with_at_date(authed_client):
-    """Test dasha calculation with atDate parameter to mark active periods"""
-    data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "ayanamsha": "LAHIRI",
-        "depth": 2,
-        "atDate": "2005-06-15T12:00:00Z"
-    }
-    
-    response = authed_client.post('/dasha', json=data)
-    assert response.status_code == 200
-    
-    result = response.json
-    assert 'timeline' in result
-    
-    # Verify at least one period is marked as active
-    active_found = False
-    for period in result['timeline']:
-        if period.get('active', False):
-            active_found = True
-            break
-        # Check antardasha periods
-        if 'antardasha' in period:
-            for antardasha in period['antardasha']:
-                if antardasha.get('active', False):
-                    active_found = True
-                    break
-    
-    assert active_found, "At least one period should be marked as active"
+    assert abs(moons["LAHIRI"] - moons["RAMAN"]) > 0.1
+    assert abs(moons["LAHIRI"] - moons["KRISHNAMURTI"]) > 0.01
+    assert all(len(t) > 0 for t in results.values())
 
-def test_dasha_all_ayanamsha_values(authed_client):
-    """Test that all valid ayanamsha values work correctly"""
-    base_data = {
-        "datetime": "1991-03-25T09:46:00",
-        "latitude": 18.5204,
-        "longitude": 73.8567,
-        "depth": 1
-    }
-    
-    ayanamsha_values = ["LAHIRI", "RAMAN", "KRISHNAMURTI", "VEDANJANAM"]
-    
-    for ayanamsha in ayanamsha_values:
-        data = {**base_data, "ayanamsha": ayanamsha}
-        response = authed_client.post('/dasha', json=data)
+
+def test_dasha_all_ayanamsha_values(authed_client, monkeypatch):
+    for ayanamsha in ["LAHIRI", "RAMAN", "KRISHNAMURTI", "VEDANJANAM"]:
+        profile = make_profile(monkeypatch, ayanamsha=ayanamsha)
+        response = get_dasha(authed_client, profile)
         assert response.status_code == 200, f"Failed for ayanamsha: {ayanamsha}"
-        
-        result = response.json
-        assert 'timeline' in result
-        assert len(result['timeline']) > 0
+        assert len(response.json['timeline']) > 0
+
+
+def test_dasha_birth_is_converted_from_local_time_to_utc_via_coordinates(authed_client, monkeypatch):
+    """Local birth time (Pune, IST +05:30) must be converted to UTC before building the timeline"""
+    profile = make_profile(monkeypatch)
+    response = get_dasha(authed_client, profile)
+    assert response.status_code == 200
+    result = response.json
+
+    assert result['metadata']['birthUTC'] == "1991-03-25T04:16:00Z"
+    assert result['timeline'][0]['start'] == "1991-03-25T04:16:00Z"
+    assert result['metadata']['timezone'] == "Asia/Kolkata"
+    assert result['metadata']['utcOffsetMinutes'] == 330
+
+
+def test_dasha_early_morning_birth_crossing_utc_midnight_not_clipped(authed_client, monkeypatch):
+    """02:00 IST is the previous UTC day; the first Mahadasha must still start at birth"""
+    profile = make_profile(monkeypatch, datetime_str="1991-03-25T02:00:00")
+    response = get_dasha(authed_client, profile)
+    assert response.status_code == 200
+
+    assert response.json['metadata']['birthUTC'] == "1991-03-24T20:30:00Z"
+    assert response.json['timeline'][0]['start'] == "1991-03-24T20:30:00Z"
+
+
+def test_dasha_profile_tz_and_offset(authed_client, monkeypatch):
+    """The profile's tz / offset take priority over the coordinate-detected timezone"""
+    profile = make_profile(monkeypatch, tz="America/Los_Angeles")
+    response = get_dasha(authed_client, profile)
+    assert response.status_code == 200
+    # March 25, 1991 is PST (UTC-8)
+    assert response.json['metadata']['birthUTC'] == "1991-03-25T17:46:00Z"
+    assert response.json['timeline'][0]['start'] == "1991-03-25T17:46:00Z"
+    assert response.json['metadata']['timezone'] == "America/Los_Angeles"
+    assert response.json['metadata']['utcOffsetMinutes'] == -480
+
+    profile = make_profile(monkeypatch, utc_offset_minutes=-480)
+    response = get_dasha(authed_client, profile)
+    assert response.status_code == 200
+    assert response.json['metadata']['birthUTC'] == "1991-03-25T17:46:00Z"
+    assert response.json['metadata']['timezone'] is None
+    assert response.json['metadata']['utcOffsetMinutes'] == -480
+
+
+def test_dasha_matches_chart_birth_instant(app, authed_client, monkeypatch):
+    """Dasha and the chart must agree on the birth instant for the same profile"""
+    from app.chart_calc import calculate_chart_for_profile
+
+    profile = make_profile(monkeypatch, tz="Asia/Kolkata")
+    with app.app_context():
+        chart_utc = calculate_chart_for_profile(profile)["metadata"]["datetimeUTC"]
+    response = get_dasha(authed_client, profile)
+    assert response.json['metadata']['birthUTC'] == chart_utc
+
+
+def test_dasha_level1_nodes_expose_canonical_full_bounds(authed_client, monkeypatch):
+    """Level-1 nodes carry the unclipped Mahadasha span (first one starts before birth)"""
+    profile = make_profile(monkeypatch)
+    response = get_dasha(authed_client, profile)
+    assert response.status_code == 200
+    timeline = response.json['timeline']
+
+    first = timeline[0]
+    # Birth falls part-way through the first Mahadasha: full span starts before birth
+    assert parse(first['fullStart']) < parse(first['start'])
+    assert parse(first['fullEnd']) == parse(first['end'])
+    full_days = (parse(first['fullEnd']) - parse(first['fullStart'])).total_seconds() / 86400.0
+    assert full_days == pytest.approx(DASHA_YEARS[first['lord']] * DAYS_PER_YEAR, abs=1e-6)
+
+    # Middle Mahadashas are unclipped, so full bounds equal visible bounds
+    middle = timeline[1]
+    assert middle['fullStart'] == middle['start']
+    assert middle['fullEnd'] == middle['end']
+
+
+def test_dasha_rejects_profile_owned_by_someone_else(authed_client, monkeypatch):
+    """Ownership errors from the profile lookup are returned as-is (403)"""
+    import app.db
+
+    forbidden = ({"error": {"code": "FORBIDDEN", "message": "Access denied"}}, 403)
+    monkeypatch.setattr(app.db, "get_user_profile", lambda profile_id, user_id: (None, forbidden))
+
+    response = authed_client.get("/dasha/00000000-0000-0000-0000-000000000000")
+    assert response.status_code == 403
+    assert response.json["error"]["code"] == "FORBIDDEN"
+
+
+def test_dasha_unknown_profile_is_404(authed_client, monkeypatch):
+    import app.db
+
+    missing = ({"error": {"code": "NOT_FOUND", "message": "Profile not found"}}, 404)
+    monkeypatch.setattr(app.db, "get_user_profile", lambda profile_id, user_id: (None, missing))
+
+    response = authed_client.get("/dasha/00000000-0000-0000-0000-000000000000")
+    assert response.status_code == 404
+
+
+def test_dasha_old_post_endpoint_removed(authed_client):
+    """Birth details are no longer accepted in the request body"""
+    response = authed_client.post('/dasha', json={"datetime": "1991-03-25T09:46:00"})
+    assert response.status_code in (404, 405)

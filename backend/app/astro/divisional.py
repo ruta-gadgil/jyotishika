@@ -10,6 +10,7 @@ Charts that do not split signs equally (Hora D2, Trimsamsha D30) need their own 
 from dataclasses import dataclass
 from typing import Callable, Dict, Optional
 
+from .utils import norm360
 from .constants import (
     AIR_SIGNS,
     EARTH_SIGNS,
@@ -76,7 +77,7 @@ def divisional_position(longitude_sidereal: float, chart: DivisionalChart) -> Di
       - ordinal: 1..chart.divisions, which part of its birth sign the longitude is in
       - degreeInDivision: float degrees from the start of that part, [0, 30 / divisions)
     """
-    lon = longitude_sidereal % 360.0
+    lon = norm360(longitude_sidereal)
     base_sign_index = int(lon // SIGN_SPAN_DEG)
     degree_in_sign = lon - base_sign_index * SIGN_SPAN_DEG
     span = SIGN_SPAN_DEG / chart.divisions
