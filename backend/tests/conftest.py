@@ -39,6 +39,23 @@ class TestProfile:
 
 
 @pytest.fixture
+def app():
+    """Create test app instance"""
+    from app import create_app
+
+    app = create_app()
+    app.config['TESTING'] = True
+    app.config['EPHE_PATH'] = './ephe'  # Test ephemeris path
+    return app
+
+
+@pytest.fixture
+def client(app):
+    """Create test client"""
+    return app.test_client()
+
+
+@pytest.fixture
 def authed_client(client, monkeypatch):
     """Return a client with authenticated, database-free endpoint dependencies."""
     import app.db

@@ -15,8 +15,7 @@ from .astro.engine import (
     compute_sripati_cusps,
 )
 from .astro.utils import (
-    to_utc,
-    to_local,
+    BirthPlace,
     sign_index,
     house_from_sign,
     house_from_cusps,
@@ -26,8 +25,32 @@ from .astro.utils import (
 )
 from .astro.combustion import compute_combustion
 from .astro.divisional import divisional_payloads
-from .astro.constants import PLANET_MEAN_SPEEDS, STATIONARY_THRESHOLDS
+from .astro.constants import PLANET_MEAN_SPEEDS, STATIONARY_THRESHOLDS, FULL_CIRCLE_DEG
 from .astro.panchang import compute_panchang
+
+
+def birth_place_for_profile(profile) -> BirthPlace:
+    """Build the BirthPlace (time-resolution context) for a stored profile."""
+    return BirthPlace(
+        latitude=profile.latitude,
+        longitude=profile.longitude,
+        tz=profile.tz,
+        utc_offset_minutes=profile.utc_offset_minutes,
+    )
+
+
+def compute_moon_sidereal_longitude(dt_utc, ayanamsha, node_type="MEAN"):
+    """
+    Sidereal Moon longitude (degrees) at a UTC instant for the given ayanamsha.
+
+    Shared by features that only need the Moon (e.g. Vimshottari dasha).
+    """
+    init_ephemeris(current_app.config["EPHE_PATH"], ayanamsha)
+    planets = compute_planets(julian_day_utc(dt_utc), node_type)
+    moon = next((p for p in planets if p["planet"] == "Moon"), None)
+    if moon is None:
+        raise ValueError("Could not calculate Moon's position")
+    return moon["longitude"]
 
 
 def calculate_chart_for_profile(profile):
@@ -49,13 +72,7 @@ def calculate_chart_for_profile(profile):
     - Returns data structure ready for save_chart()
     """
     # Convert profile data to calculation parameters
-    dt_utc = to_utc(
-        profile.datetime,
-        profile.tz,
-        profile.utc_offset_minutes,
-        profile.latitude,
-        profile.longitude
-    )
+    dt_utc = birth_place_for_profile(profile).local_to_utc(profile.datetime)
     jd_ut = julian_day_utc(dt_utc)
     
     # Initialize ephemeris
@@ -133,7 +150,7 @@ def calculate_chart_for_profile(profile):
                 if i < len(cusps) - 1:
                     next_cusp = cusps[i + 1]
                 else:
-                    next_cusp = cusps[0] + 360
+                    next_cusp = cusps[0] + FULL_CIRCLE_DEG
 
                 if cusp <= planet_long < next_cusp or (i == len(cusps) - 1 and planet_long >= cusp):
                     house_num = i + 1
@@ -281,13 +298,8 @@ def calculate_transit_for_profile(profile, at_dt=None):
     """
     from datetime import datetime, timezone
 
-    dt_utc = to_utc(
-        profile.datetime,
-        profile.tz,
-        profile.utc_offset_minutes,
-        profile.latitude,
-        profile.longitude
-    )
+    birth_place = birth_place_for_profile(profile)
+    dt_utc = birth_place.local_to_utc(profile.datetime)
     natal_jd = julian_day_utc(dt_utc)
 
     init_ephemeris(current_app.config["EPHE_PATH"], profile.ayanamsha)
@@ -351,7 +363,7 @@ def calculate_transit_for_profile(profile, at_dt=None):
             planet_long = p["longitude"]
             house_num = 1
             for i, cusp in enumerate(cusps):
-                next_cusp = cusps[i + 1] if i < len(cusps) - 1 else cusps[0] + 360
+                next_cusp = cusps[i + 1] if i < len(cusps) - 1 else cusps[0] + FULL_CIRCLE_DEG
                 if cusp <= planet_long < next_cusp or (i == len(cusps) - 1 and planet_long >= cusp):
                     house_num = i + 1
                     break
@@ -370,12 +382,8 @@ def calculate_transit_for_profile(profile, at_dt=None):
         **divisional_payloads(asc_long),
     }
 
-    local_dt, local_offset_minutes, local_tz_name = to_local(
-        transit_datetime_utc_aware,
-        profile.tz,
-        profile.utc_offset_minutes,
-        profile.latitude,
-        profile.longitude,
+    local_dt, local_offset_minutes, local_tz_name = birth_place.utc_to_local(
+        transit_datetime_utc_aware
     )
 
     metadata = {

@@ -4,50 +4,51 @@ from datetime import datetime, timezone
 from app.astro.dasha import calculate_vimshottari_timeline, DASHA_YEARS, DAYS_PER_YEAR
 
 
-def test_first_mahadasha_balance_carries_into_antardasha():
+def _iso(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def test_first_mahadasha_is_the_balance_remaining_at_birth():
     """
-    For a Moon placed part-way through the starting nakshatra, the first
-    Mahadasha is a remainder-only segment. The *first* Antardasha within this
-    Mahadasha should reflect the carried-forward balance, i.e. it should not
-    always be of the same lord as the Mahadasha itself.
+    With the Moon part-way through its nakshatra, only the balance of the first
+    Mahadasha is visible (birth .. end); its full span started before birth.
     """
-    # Use a synthetic birth where we control the Moon's nakshatra fraction.
     birth_utc = datetime(2000, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
-    # Put Moon 20% into the first nakshatra (Ashwini). This gives:
-    #   nak_idx0 = 0 (Ketu Mahadasha)
-    #   frac = 0.2  (20% of Ketu Mahadasha already elapsed before birth)
+    # Moon 20% into Ashwini: Ketu Mahadasha, 20% already elapsed before birth
     nakshatra_span_deg = 360.0 / 27.0
-    moon_longitude_sidereal = 0.2 * nakshatra_span_deg
-
     timeline, _ = calculate_vimshottari_timeline(
         birth_utc=birth_utc,
-        moon_longitude_sidereal=moon_longitude_sidereal,
-        depth=2,
+        moon_longitude_sidereal=0.2 * nakshatra_span_deg,
     )
 
-    # First Mahadasha
-    first_maha = timeline[0]
-    assert first_maha["lord"] == "Ketu"
-    assert "antardasha" in first_maha
-    antars = first_maha["antardasha"]
-    assert len(antars) > 0
+    first = timeline[0]
+    assert first["lord"] == "Ketu"
+    assert _iso(first["start"]) == birth_utc
 
-    first_antar = antars[0]
+    full_days = DASHA_YEARS["Ketu"] * DAYS_PER_YEAR
+    assert first["durationDays"] == pytest.approx(0.8 * full_days, rel=1e-9)
 
-    # With 20% of Ketu Mahadasha already elapsed, the running Antardasha at
-    # birth should *not* be Ketu/Ketu. It should fall into the Venus Antardasha
-    # segment of the Ketu Mahadasha.
-    assert first_antar["lord"] == "Venus"
+    full_start, full_end = _iso(first["fullStart"]), _iso(first["fullEnd"])
+    assert (birth_utc - full_start).total_seconds() / 86400.0 == pytest.approx(0.2 * full_days, rel=1e-9)
+    assert (full_end - full_start).total_seconds() / 86400.0 == pytest.approx(full_days, rel=1e-9)
+    assert _iso(first["end"]) == full_end
 
-    # Additionally, ensure that the Antardashas of the first Mahadasha exactly
-    # cover the remaining Mahadasha duration (within numerical tolerance).
-    from_iso = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))
 
-    maha_start = from_iso(first_maha["start"])
-    maha_end = from_iso(first_maha["end"])
-    maha_days = (maha_end - maha_start).total_seconds() / 86400.0
+def test_mahadasha_sequence_follows_vimshottari_order():
+    birth_utc = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    # Moon at the start of Bharani (second nakshatra) -> Venus first
+    timeline, _ = calculate_vimshottari_timeline(birth_utc, 360.0 / 27.0)
 
-    total_antar_days = sum(a["durationDays"] for a in antars)
+    assert [p["lord"] for p in timeline[:4]] == ["Venus", "Sun", "Moon", "Mars"]
+    # Unclipped starting point: the whole Venus period lies ahead of birth
+    assert timeline[0]["fullStart"] == timeline[0]["start"]
 
-    assert total_antar_days == pytest.approx(maha_days, rel=1e-8, abs=1e-6)
+
+def test_last_mahadasha_is_clipped_at_120_years_but_keeps_full_span():
+    birth_utc = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    timeline, metadata = calculate_vimshottari_timeline(birth_utc, 0.0)
+
+    last = timeline[-1]
+    assert last["end"] == metadata["toDate"]
+    assert _iso(last["fullEnd"]) >= _iso(last["end"])

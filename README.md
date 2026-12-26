@@ -105,15 +105,7 @@ curl -X POST http://localhost:8080/chart \
 ### Calculate Vimshottari Dasha
 
 ```bash
-curl -X POST http://localhost:8080/dasha \
-  -H "Content-Type: application/json" \
-  -d '{
-    "datetime": "1991-03-25T09:46:00",
-    "latitude": 18.5204,
-    "longitude": 73.8567,
-    "ayanamsha": "LAHIRI",
-    "depth": 3
-  }'
+curl http://localhost:8080/dasha/<profile_id>
 ```
 
 For complete API documentation, see the [Backend README](backend/README.md).
